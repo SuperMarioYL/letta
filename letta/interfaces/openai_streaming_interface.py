@@ -855,21 +855,20 @@ class SimpleOpenAIStreamingInterface:
                 logger.error(f"Failed to capture raw_usage from OpenAI chat completion chunk: {e}")
                 self.raw_usage = None
             # Capture cache token details (OpenAI)
+            # Chunk usage is cumulative (see input_tokens above), so assign rather than
+            # accumulate -- providers that send usage on every chunk (vLLM/baseten
+            # continuous_usage_stats) would otherwise sum the count across all chunks.
             # Use `is not None` to capture 0 values (meaning "provider reported 0 cached tokens")
             if hasattr(chunk.usage, "prompt_tokens_details") and chunk.usage.prompt_tokens_details:
                 details = chunk.usage.prompt_tokens_details
                 if hasattr(details, "cached_tokens") and details.cached_tokens is not None:
-                    if self.cached_tokens is None:
-                        self.cached_tokens = 0
-                    self.cached_tokens += details.cached_tokens
+                    self.cached_tokens = details.cached_tokens
             # Capture reasoning token details (OpenAI o1/o3)
             # Use `is not None` to capture 0 values (meaning "provider reported 0 reasoning tokens")
             if hasattr(chunk.usage, "completion_tokens_details") and chunk.usage.completion_tokens_details:
                 details = chunk.usage.completion_tokens_details
                 if hasattr(details, "reasoning_tokens") and details.reasoning_tokens is not None:
-                    if self.reasoning_tokens is None:
-                        self.reasoning_tokens = 0
-                    self.reasoning_tokens += details.reasoning_tokens
+                    self.reasoning_tokens = details.reasoning_tokens
 
         if chunk.choices:
             choice = chunk.choices[0]

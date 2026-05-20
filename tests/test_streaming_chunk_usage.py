@@ -23,6 +23,7 @@ import tiktoken
 from dotenv import load_dotenv
 from openai import OpenAI
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
+from openai.types.completion_usage import CompletionTokensDetails, CompletionUsage, PromptTokensDetails
 
 from letta.interfaces.openai_streaming_interface import (
     OpenAIStreamingInterface,
@@ -168,3 +169,64 @@ class TestBasetenChunksThroughSimpleOpenAIStreamingInterface:
         interface = SimpleOpenAIStreamingInterface()
         asyncio.get_event_loop().run_until_complete(_feed_chunks(interface, chunks))
         _assert_usage_correct(interface.get_usage_statistics(), chunks)
+
+
+# ---------------------------------------------------------------------------
+# Synthetic cumulative usage (no provider key required)
+#
+# vLLM / baseten with `stream_options={"continuous_usage_stats": true}` emit a
+# `usage` payload on *every* chunk, each carrying the cumulative counts so far.
+# The interface must assign these counts, not accumulate them across chunks.
+# ---------------------------------------------------------------------------
+
+
+def _cumulative_usage_chunk(
+    prompt_tokens: int,
+    completion_tokens: int,
+    cached_tokens: int,
+    reasoning_tokens: int,
+) -> ChatCompletionChunk:
+    """Build a content-free ChatCompletionChunk carrying a cumulative usage payload."""
+    return ChatCompletionChunk(
+        id="chatcmpl-test",
+        choices=[],
+        created=0,
+        model="vllm-model",
+        object="chat.completion.chunk",
+        usage=CompletionUsage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+            prompt_tokens_details=PromptTokensDetails(cached_tokens=cached_tokens),
+            completion_tokens_details=CompletionTokensDetails(reasoning_tokens=reasoning_tokens),
+        ),
+    )
+
+
+class TestCumulativeUsageNotAccumulated:
+    """SimpleOpenAIStreamingInterface must assign cumulative per-chunk usage, not sum it."""
+
+    def test_cached_and_reasoning_tokens_are_not_accumulated(self):
+        # Five chunks, each reporting cumulative usage so far -- a vLLM-style
+        # `continuous_usage_stats` stream. cached_tokens stays flat at 40;
+        # reasoning_tokens grows 5 -> 25.
+        chunks = [
+            _cumulative_usage_chunk(
+                prompt_tokens=100,
+                completion_tokens=10 * i,
+                cached_tokens=40,
+                reasoning_tokens=5 * i,
+            )
+            for i in range(1, 6)
+        ]
+        interface = SimpleOpenAIStreamingInterface()
+        asyncio.get_event_loop().run_until_complete(_feed_chunks(interface, chunks))
+        stats = interface.get_usage_statistics()
+
+        # prompt/completion are already assigned correctly -- guard against regression.
+        assert stats.prompt_tokens == 100
+        assert stats.completion_tokens == 50
+        # cached/reasoning must reflect the final cumulative value, not the sum
+        # across chunks (which would be 200 and 75 respectively).
+        assert stats.cached_input_tokens == 40
+        assert stats.reasoning_tokens == 25
